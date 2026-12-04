@@ -1410,6 +1410,7 @@ dependencies = [
  "flate2",
  "font-subset",
  "rfd",
+ "semver",
  "serde",
  "serde_json",
  "sysinfo",

@@ -1466,6 +1466,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn existing_install_accepts_prerelease_upgrades_but_not_downgrades() -> Result<()> {
+        let directory = env::temp_dir().join(format!(
+            "modern-installer-prerelease-upgrade-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&directory)?;
+        fs::write(directory.join("application.exe"), b"existing application")?;
+        let outcomes = [
+            ("1.6.1", "1.7.0-rc.1", true),
+            ("1.7.0-rc.2", "1.7.0-rc.10", true),
+            ("1.7.0-rc.1", "1.7.0", true),
+            ("1.7.0-rc.1", "1.7.0-RC.1+build.2", true),
+            ("1.7.0", "1.7.0-rc.1", false),
+            ("1.7.0-rc.10", "1.7.0-rc.2", false),
+            ("0.3.8.0", "0.3.8.1", true),
+        ]
+        .map(|(installed, incoming, expected)| {
+            let info = InstallerInfo {
+                display_icon: String::new(),
+                display_name: "Kitopia".to_owned(),
+                display_version: incoming.to_owned(),
+                publisher: String::new(),
+                can_execute_path: "application.exe".to_owned(),
+                is_64: false,
+                install_packages: vec![],
+                install_dependencies: vec![],
+            };
+            let existing = ExistingInstall {
+                installed_version: LooseVersion::parse(installed),
+                installed_path: Some(directory.clone()),
+                ..Default::default()
+            };
+            (
+                installed,
+                incoming,
+                expected,
+                is_update(&info, &existing),
+                validate_install(&info, &directory, true, &existing).is_ok(),
+            )
+        });
+        fs::remove_dir_all(&directory)?;
+
+        for (installed, incoming, expected, update, valid) in outcomes {
+            assert_eq!(update, expected, "update: {installed} -> {incoming}");
+            assert_eq!(valid, expected, "validation: {installed} -> {incoming}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn create_shortcuts_disabled_preserves_existing_and_leaves_missing_absent() -> Result<()> {
         let directory = env::temp_dir().join(format!(
             "modern-installer-no-shortcuts-{}",
