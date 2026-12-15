@@ -28,7 +28,17 @@ zip = { version = "8.2", default-features = false, features = ["deflate"] }
 zstd = { version = "0.13", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_RestartManager", "Win32_System_Threading"] }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
+    "Win32_Storage_FileSystem",
+    "Win32_System_RestartManager",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
 wgpu = { version = "27.0.1", default-features = false, features = ["std", "wgsl", "dx12", "vulkan", "gles"] }
 
 [build-dependencies]

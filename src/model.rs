@@ -36,6 +36,8 @@ pub struct InstallDependencyRule {
     pub name: String,
     #[serde(rename = "Url", alias = "DownloadUrl")]
     pub url: String,
+    #[serde(rename = "Sha512")]
+    pub sha512: String,
     #[serde(rename = "InstallArgs", alias = "Args", default)]
     pub install_args: Vec<String>,
     #[serde(rename = "FileName", alias = "OutputFile", default)]

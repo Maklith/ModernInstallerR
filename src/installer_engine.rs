@@ -30,6 +30,9 @@ use winreg::RegKey;
 use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY, KEY_WRITE};
 use zip::ZipArchive;
 
+use crate::dependency_integrity::{
+    DependencyDownload, decode_sha512, open_verified_dependency, system_directory,
+};
 use crate::model::{InstallDependencyRule, InstallerInfo};
 use crate::resources::{self, EmbeddedPackage};
 use crate::util::{
@@ -336,9 +339,6 @@ where
         return Ok(());
     }
 
-    let download_root = env::temp_dir().join("ModernInstaller").join("dependencies");
-    fs::create_dir_all(&download_root)?;
-
     let total = info.install_dependencies.len() as u32;
     let total_steps = total.saturating_mul(4);
     for (index, dependency) in info.install_dependencies.iter().enumerate() {
@@ -362,22 +362,25 @@ where
             continue;
         }
 
-        let download_name = dependency_download_file_name(dependency)?;
-        let download_path = download_root.join(download_name);
+        let digest = decode_sha512(&dependency.sha512)?;
+        let download = DependencyDownload::create(dependency_download_file_name(dependency)?)?;
 
         report_progress(ProgressState::new(
             progress_within_stage(stage_start, stage_end, base_step + 1, total_steps),
             format!("依赖 {}/{}：正在下载 {}", index + 1, total, dep_name),
         ));
-        download_file_with_powershell(&dependency.url, &download_path)
+        download_file_with_powershell(&dependency.url, &download.0)
             .with_context(|| format!("failed to download dependency {}", dependency.name))?;
+        let verified = open_verified_dependency(&download.0, &digest)
+            .with_context(|| format!("failed to verify dependency {}", dependency.name))?;
 
         report_progress(ProgressState::new(
             progress_within_stage(stage_start, stage_end, base_step + 2, total_steps),
             format!("依赖 {}/{}：正在安装 {}", index + 1, total, dep_name),
         ));
-        run_dependency_installer(dependency, &download_path)
+        run_dependency_installer(dependency, &download.0)
             .with_context(|| format!("failed to install dependency {}", dependency.name))?;
+        drop(verified);
 
         report_progress(ProgressState::new(
             progress_within_stage(stage_start, stage_end, base_step + 3, total_steps),
@@ -450,46 +453,45 @@ fn is_dotnet_runtime_installed(dependency: &InstallDependencyRule) -> Result<boo
     Ok(false)
 }
 
-fn dependency_download_file_name(dependency: &InstallDependencyRule) -> Result<String> {
-    let configured_name = dependency.file_name.trim();
-    if !configured_name.is_empty() {
-        return Ok(configured_name.to_string());
+fn dependency_download_file_name(dependency: &InstallDependencyRule) -> Result<&str> {
+    let name = if dependency.file_name.is_empty() {
+        dependency
+            .url
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+    } else {
+        &dependency.file_name
+    };
+    let extension = Path::new(name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"._- ".contains(&b))
+        || !(extension.eq_ignore_ascii_case("exe") || extension.eq_ignore_ascii_case("msi"))
+    {
+        bail!("invalid dependency installer file name");
     }
-
-    let url_no_query = dependency.url.trim().split('?').next().unwrap_or("");
-    let inferred = url_no_query.rsplit('/').next().unwrap_or("").trim();
-    if inferred.is_empty() {
-        bail!(
-            "dependency {} missing FileName and Url has no file name",
-            dependency.name
-        );
-    }
-    Ok(inferred.to_string())
+    Ok(name)
 }
 
 fn download_file_with_powershell(url: &str, output_path: &Path) -> Result<()> {
     let url = url.trim();
-    if url.is_empty() {
-        bail!("dependency Url is empty");
+    if !url.starts_with("https://") {
+        bail!("dependency Url must use HTTPS");
     }
-    if let Some(parent) = output_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
-    let escaped_url = escape_ps_single_quote(url);
-    let escaped_output = escape_ps_single_quote(&output_path.to_string_lossy());
-    let script = format!(
-        "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri '{escaped_url}' -OutFile '{escaped_output}'"
-    );
-    let mut command = Command::new("powershell");
-    command.args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        &script,
-    ]);
+    let mut command =
+        Command::new(system_directory()?.join(r"WindowsPowerShell\v1.0\powershell.exe"));
+    command
+        .env("INSTALLER_DEPENDENCY_URL", url)
+        .env("INSTALLER_DEPENDENCY_PATH", output_path);
+    let script = "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -Uri $env:INSTALLER_DEPENDENCY_URL -OutFile $env:INSTALLER_DEPENDENCY_PATH";
+    command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
     #[cfg(windows)]
     {
         command.creation_flags(CREATE_NO_WINDOW);
@@ -513,7 +515,7 @@ fn run_dependency_installer(
         .to_ascii_lowercase();
 
     let mut command = if extension == "msi" {
-        let mut command = Command::new("msiexec");
+        let mut command = Command::new(system_directory()?.join("msiexec.exe"));
         command.arg("/i").arg(installer_path);
         if dependency.install_args.is_empty() {
             command.args(["/qn", "/norestart"]);
@@ -1464,6 +1466,51 @@ fn registry_write_flags(is_64_target: bool) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installed_dependency_is_skipped_before_download_and_pin_validation() -> Result<()> {
+        let mut info: InstallerInfo = serde_json::from_value(serde_json::json!({
+            "DisplayIcon": "", "DisplayName": "Kitopia", "DisplayVersion": "1.0.0",
+            "Publisher": "", "CanExecutePath": "application.exe", "Is64": true,
+            "InstallDependencies": [{
+                "Name": "Desktop", "Url": "", "Sha512": "invalid", "SkipIfExists": "{InstallDir}"
+            }]
+        }))?;
+        let directory = env::current_dir()?;
+        install_online_dependencies(&info, &directory, &mut |_| {}, 0, 100)?;
+        info.install_dependencies[0].skip_if_exists.clear();
+        let error =
+            install_online_dependencies(&info, &directory, &mut |_| {}, 0, 100).unwrap_err();
+        assert!(error.to_string().contains("SHA-512"));
+        Ok(())
+    }
+
+    #[test]
+    fn dependency_requires_a_pin_and_a_local_installer_name() -> Result<()> {
+        let mut json =
+            serde_json::json!({"Name":"Desktop", "Url":"https://example.org/desktop.exe?query"});
+        assert!(serde_json::from_value::<InstallDependencyRule>(json.clone()).is_err());
+        json["Sha512"] = "a".repeat(128).into();
+        let mut dependency: InstallDependencyRule = serde_json::from_value(json)?;
+        assert_eq!(dependency_download_file_name(&dependency)?, "desktop.exe");
+        dependency.file_name = "runtime.MSI".into();
+        assert_eq!(dependency_download_file_name(&dependency)?, "runtime.MSI");
+        for name in [
+            "../foo.exe",
+            r"..\foo.exe",
+            r"C:\foo.exe",
+            "x:foo.exe",
+            "a.cmd",
+            "a.exe.",
+        ] {
+            dependency.file_name = name.into();
+            assert!(
+                dependency_download_file_name(&dependency).is_err(),
+                "{name}"
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn existing_install_accepts_prerelease_upgrades_but_not_downgrades() -> Result<()> {
