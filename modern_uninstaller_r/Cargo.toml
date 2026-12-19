@@ -7,6 +7,7 @@ edition = "2024"
 anyhow = "1.0"
 dirs = "6.0"
 eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow", "wgpu"] }
+image = { version = "0.25", default-features = false }
 rfd = "0.17"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

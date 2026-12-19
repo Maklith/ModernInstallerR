@@ -1409,6 +1409,7 @@ dependencies = [
  "embed-resource",
  "flate2",
  "font-subset",
+ "image",
  "rfd",
  "semver",
  "serde",

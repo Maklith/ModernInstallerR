@@ -1334,6 +1334,7 @@ dependencies = [
  "dirs",
  "eframe",
  "embed-resource",
+ "image",
  "rfd",
  "serde",
  "serde_json",

@@ -70,7 +70,7 @@ pub fn resolve_uninstall_target(info: &InstallerInfo) -> Result<UninstallTarget>
     let existing = read_existing_install(info);
     let install_path = existing
         .installed_path
-        .ok_or_else(|| anyhow::anyhow!("installed program was not found"))?;
+        .ok_or_else(|| anyhow::anyhow!("未找到已安装的程序"))?;
     let app_name = existing
         .display_name
         .unwrap_or_else(|| info.display_name.clone());

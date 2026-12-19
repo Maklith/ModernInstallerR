@@ -19,6 +19,10 @@ use modern_installer_r::installer_engine::{
 use modern_installer_r::model::InstallerInfo;
 use modern_installer_r::{resources, ui_fonts, util};
 
+#[path = "../app_icon.rs"]
+mod app_icon;
+use app_icon::AppIcon;
+
 enum InstallPhase {
     BeforeInstall,
     Installing,
@@ -50,7 +54,8 @@ struct InstallerApp {
     error_text: Option<String>,
     worker_rx: Option<Receiver<InstallWorkerEvent>>,
     result: Option<InstallResult>,
-    logo_texture: Option<egui::TextureHandle>,
+    icon: AppIcon,
+    home_logo: Option<AppIcon>,
     show_terminate_confirmation: bool,
     terminate_confirmation_action: String,
     terminate_confirmation_processes: Vec<LockingProcessInfo>,
@@ -58,7 +63,7 @@ struct InstallerApp {
 }
 
 impl InstallerApp {
-    fn new(info: InstallerInfo, create_shortcuts: bool) -> Self {
+    fn new(info: InstallerInfo, create_shortcuts: bool, icon: AppIcon) -> Self {
         let existing = installer_engine::read_existing_install(&info);
         let suggested_path = installer_engine::suggested_install_path(&info, &existing);
         Self {
@@ -75,36 +80,12 @@ impl InstallerApp {
             error_text: None,
             worker_rx: None,
             result: None,
-            logo_texture: None,
+            icon,
+            home_logo: resources::app_logo_data().map(AppIcon::new),
             show_terminate_confirmation: false,
             terminate_confirmation_action: String::new(),
             terminate_confirmation_processes: Vec::new(),
             terminate_confirmation_response_tx: None,
-        }
-    }
-
-    fn ensure_logo_texture(&mut self, ctx: &egui::Context) {
-        if self.logo_texture.is_some() {
-            return;
-        }
-        let Ok(icon_data) = resources::app_logo_data() else {
-            return;
-        };
-        let color_image = egui::ColorImage::from_rgba_unmultiplied(
-            [icon_data.width as usize, icon_data.height as usize],
-            &icon_data.rgba,
-        );
-        let texture = ctx.load_texture(
-            "installer_panel_logo",
-            color_image,
-            egui::TextureOptions::LINEAR,
-        );
-        self.logo_texture = Some(texture);
-    }
-
-    fn show_logo(&self, ui: &mut egui::Ui, size: f32) {
-        if let Some(texture) = self.logo_texture.as_ref() {
-            ui.add(egui::Image::from_texture(texture).fit_to_exact_size(egui::vec2(size, size)));
         }
     }
 
@@ -246,7 +227,6 @@ impl InstallerApp {
 
 impl eframe::App for InstallerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.ensure_logo_texture(ctx);
         self.poll_worker();
         if matches!(self.phase, InstallPhase::Installing) || self.show_terminate_confirmation {
             ctx.request_repaint_after(Duration::from_millis(33));
@@ -275,88 +255,35 @@ impl eframe::App for InstallerApp {
 
                     let can_install = validation_error.is_none();
 
-                    ui.add_space(60.0);
+                    ui.add_space(36.0);
 
                     // 整体纵向结构
                     ui.vertical_centered(|ui| {
                         ui.spacing_mut().item_spacing.y = 5.0;
 
-                        self.show_logo(ui, 96.0);
+                        self.home_logo.as_mut().unwrap_or(&mut self.icon).show(ui);
                         ui.add_space(10.0);
                         ui.label(RichText::new(&self.info.display_name).size(16.0));
+                        if let Some(old) = &self.existing.installed_version
+                            && self.is_update()
+                        {
+                            let font = egui::TextStyle::Body.resolve(ui.style());
+                            let mut version = egui::text::LayoutJob::simple_singleline(
+                                old.to_string(),
+                                font.clone(),
+                                ui.visuals().text_color(),
+                            );
+                            version.append(
+                                &format!(" > {}", self.info.display_version),
+                                0.0,
+                                egui::TextFormat::simple(font, Color32::from_rgb(235, 132, 42)),
+                            );
+                            ui.label(version);
+                        } else {
+                            ui.label(&self.info.display_version);
+                        }
                         ui.add_space(5.0);
                     });
-
-                    // 版本号：单独做一行水平居中
-                    {
-                        let old_text = self
-                            .existing
-                            .installed_version
-                            .as_ref()
-                            .map(|v| v.to_string())
-                            .unwrap_or_default();
-
-                        let show_update = self.is_update();
-                        let new_text = self.info.display_version.clone();
-
-                        ui.horizontal(|ui| {
-                            let font_id = egui::TextStyle::Body.resolve(ui.style());
-                            let normal_color = ui.visuals().text_color();
-                            let accent_color = Color32::from_rgb(235, 132, 42);
-
-                            let old_width = if old_text.is_empty() {
-                                0.0
-                            } else {
-                                ui.painter()
-                                    .layout_no_wrap(old_text.clone(), font_id.clone(), normal_color)
-                                    .size()
-                                    .x
-                            };
-
-                            let arrow_width = if show_update {
-                                ui.painter()
-                                    .layout_no_wrap(">".to_owned(), font_id.clone(), accent_color)
-                                    .size()
-                                    .x
-                            } else {
-                                0.0
-                            };
-
-                            let new_width = if show_update {
-                                ui.painter()
-                                    .layout_no_wrap(new_text.clone(), font_id.clone(), accent_color)
-                                    .size()
-                                    .x
-                            } else {
-                                0.0
-                            };
-
-                            let spacing = ui.spacing().item_spacing.x;
-
-                            let total_width = if show_update {
-                                let mut w = 0.0;
-                                if !old_text.is_empty() {
-                                    w += old_width + spacing;
-                                }
-                                w += arrow_width + spacing + new_width;
-                                w
-                            } else {
-                                old_width
-                            };
-
-                            let gap = ((ui.available_width() - total_width) / 2.0).max(0.0);
-                            ui.add_space(gap);
-
-                            if !old_text.is_empty() {
-                                ui.label(old_text);
-                            }
-
-                            if show_update {
-                                ui.colored_label(accent_color, ">");
-                                ui.colored_label(accent_color, new_text);
-                            }
-                        });
-                    }
 
                     if !self.show_detail {
                         ui.vertical_centered(|ui| {
@@ -447,32 +374,21 @@ impl eframe::App for InstallerApp {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     ui.vertical_centered(|ui| {
                         ui.add_space(80.0);
-                        self.show_logo(ui, 96.0);
+                        self.icon.show(ui);
                         ui.add_space(15.0);
                         ui.label(RichText::new(&self.info.display_name).size(16.0));
                         ui.add_space(5.0);
-                        ui.horizontal(|ui| {
-                            // 1. 计算内容总宽度 (输入框 300 + 间距 + 按钮宽度约 44)
-                            let content_width = 300.0 + ui.spacing().item_spacing.x + 44.0;
-
-                            // 2. 计算左侧需要的空白间距
-                            let gap = (ui.available_width() - content_width) / 2.0;
-
-                            if gap > 0.0 {
-                                // 分配并占位，但不画任何东西
-                                ui.allocate_space(egui::vec2(gap, 0.0));
-                            }
-
-                            // 3. 放置实际组件
-                            ui.horizontal(|ui| {
+                        let width = 300.0 + ui.spacing().item_spacing.x;
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(width, 40.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
                                 if ui
                                     .add_sized([150.0, 40.0], egui::Button::new("完成安装"))
                                     .clicked()
                                 {
                                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                                 }
-
-                                // 按钮之间的间距由 ui.spacing().item_spacing 自动处理
 
                                 if ui
                                     .add_sized([150.0, 40.0], egui::Button::new("立即体验"))
@@ -481,8 +397,8 @@ impl eframe::App for InstallerApp {
                                     self.launch_application();
                                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                                 }
-                            });
-                        });
+                            },
+                        );
 
                         if let Some(error) = self.error_text.as_ref() {
                             ui.add_space(8.0);
@@ -577,7 +493,7 @@ fn report_startup_failure(context: &str, error: &str, show_dialog: bool) {
     let description = format!("{context}\n{error}\n\n日志文件:\n{}", log_path.display());
     let _ = MessageDialog::new()
         .set_level(MessageLevel::Error)
-        .set_title("ModernInstaller")
+        .set_title("安装程序启动失败")
         .set_description(&description)
         .set_buttons(MessageButtons::Ok)
         .show();
@@ -637,22 +553,21 @@ fn run_gui_install(create_shortcuts: bool) -> Result<()> {
 
     for renderer in [eframe::Renderer::Wgpu, eframe::Renderer::Glow] {
         append_installer_log(&format!("trying renderer: {renderer:?}"));
-        let installer_icon =
-            resources::installer_icon_data().context("failed to load installer icon")?;
-        let app = InstallerApp::new(info.clone(), create_shortcuts);
+        let icon = AppIcon::new(resources::installer_icon_data()?);
+        let app = InstallerApp::new(info.clone(), create_shortcuts, icon);
+        let title = format!("{} 安装程序", info.display_name);
         let native_options = eframe::NativeOptions {
             viewport: ViewportBuilder::default()
-                .with_title("ModernInstaller")
                 .with_inner_size([600.0, 370.0])
                 .with_resizable(false)
-                .with_icon(installer_icon),
+                .with_icon(app.icon.window.clone()),
             centered: true,
             renderer,
             ..Default::default()
         };
 
         match eframe::run_native(
-            "ModernInstaller",
+            &title,
             native_options,
             Box::new(move |cc| {
                 ui_fonts::apply_harmony_font(&cc.egui_ctx);

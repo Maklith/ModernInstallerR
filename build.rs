@@ -37,6 +37,27 @@ fn main() {
     let generated_uninstaller_gz = out_dir.join(GENERATED_UNINSTALLER_GZ_NAME);
     let generated_text = out_dir.join(GENERATED_TEXT_NAME);
 
+    // Watch the directory so adding or removing the optional product logo triggers a rebuild.
+    println!("cargo:rerun-if-changed={PACKAGE_SOURCE_DIR_REL}");
+    println!("cargo:rustc-check-cfg=cfg(has_app_logo)");
+    if package_source_dir.join("Icon.png").is_file() {
+        println!("cargo:rustc-cfg=has_app_logo");
+    }
+
+    // The standalone uninstaller is also embedded in the installer as a gzip payload.
+    for input in [
+        "resources.rc",
+        "app.manifest",
+        "installer_assets/IconPack.ico",
+        "modern_uninstaller_r/build.rs",
+        "modern_uninstaller_r/resources.rc",
+        "installer_assets/IconUninstall.ico",
+        "installer_assets/IconUninstall.png",
+        "modern_uninstaller_r/Cargo.lock",
+        "installer_assets/ApplicationUUID",
+    ] {
+        println!("cargo:rerun-if-changed={input}");
+    }
     println!("cargo:rerun-if-changed={}", source_font.display());
     println!(
         "cargo:rerun-if-changed={}",

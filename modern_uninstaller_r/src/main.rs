@@ -6,10 +6,7 @@ use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{
-    Arc,
-    mpsc::{self, Receiver},
-};
+use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
 
@@ -17,12 +14,17 @@ use anyhow::{Context, Result, anyhow};
 use eframe::egui::{self, Color32, RichText, ViewportBuilder};
 use rfd::{MessageButtons, MessageDialog, MessageLevel};
 
+#[path = "../../src/app_icon.rs"]
+mod app_icon;
+#[path = "../../src/app_logo.rs"]
+mod app_logo;
 mod model;
 mod resources;
 mod ui_fonts;
 mod uninstall_engine;
 mod util;
 
+use crate::app_icon::AppIcon;
 use crate::uninstall_engine::{
     self as installer_engine, LockingProcessInfo, ProgressState, UninstallTarget,
 };
@@ -52,9 +54,8 @@ struct UninstallerApp {
     progress_detail: String,
     error_text: Option<String>,
     worker_rx: Option<Receiver<UninstallWorkerEvent>>,
-    logo_texture: Option<egui::TextureHandle>,
-    window_icon: Option<Arc<egui::IconData>>,
-    window_icon_applied: bool,
+    icon: AppIcon,
+    home_logo: Option<AppIcon>,
     show_terminate_confirmation: bool,
     terminate_confirmation_action: String,
     terminate_confirmation_processes: Vec<LockingProcessInfo>,
@@ -62,79 +63,27 @@ struct UninstallerApp {
 }
 
 impl UninstallerApp {
-    fn new() -> Self {
+    fn new(icon: AppIcon) -> Self {
         let info = resources::installer_info().expect("failed to read info.json");
-        let window_icon = resources::uninstaller_icon_data().ok().map(Arc::new);
-        let resolved = installer_engine::resolve_uninstall_target(&info);
-        match resolved {
-            Ok(target) => Self {
-                app_name: target.app_name.clone(),
-                target: Some(target),
-                phase: UninstallPhase::BeforeUninstall,
-                progress: 0,
-                progress_detail: "等待开始卸载".to_string(),
-                error_text: None,
-                worker_rx: None,
-                logo_texture: None,
-                window_icon: window_icon.clone(),
-                window_icon_applied: false,
-                show_terminate_confirmation: false,
-                terminate_confirmation_action: String::new(),
-                terminate_confirmation_processes: Vec::new(),
-                terminate_confirmation_response_tx: None,
-            },
-            Err(error) => Self {
-                app_name: info.display_name,
-                target: None,
-                phase: UninstallPhase::BeforeUninstall,
-                progress: 0,
-                progress_detail: "等待开始卸载".to_string(),
-                error_text: Some(error.to_string()),
-                worker_rx: None,
-                logo_texture: None,
-                window_icon,
-                window_icon_applied: false,
-                show_terminate_confirmation: false,
-                terminate_confirmation_action: String::new(),
-                terminate_confirmation_processes: Vec::new(),
-                terminate_confirmation_response_tx: None,
-            },
-        }
-    }
-
-    fn ensure_logo_texture(&mut self, ctx: &egui::Context) {
-        if self.logo_texture.is_some() {
-            return;
-        }
-        let Ok(icon_data) = resources::app_logo_data() else {
-            return;
+        let (app_name, target, error_text) = match installer_engine::resolve_uninstall_target(&info)
+        {
+            Ok(target) => (target.app_name.clone(), Some(target), None),
+            Err(error) => (info.display_name, None, Some(error.to_string())),
         };
-        let color_image = egui::ColorImage::from_rgba_unmultiplied(
-            [icon_data.width as usize, icon_data.height as usize],
-            &icon_data.rgba,
-        );
-        let texture = ctx.load_texture(
-            "uninstaller_panel_logo",
-            color_image,
-            egui::TextureOptions::LINEAR,
-        );
-        self.logo_texture = Some(texture);
-    }
-
-    fn ensure_window_icon(&mut self, ctx: &egui::Context) {
-        if self.window_icon_applied {
-            return;
-        }
-        if let Some(icon) = self.window_icon.clone() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Icon(Some(icon)));
-        }
-        self.window_icon_applied = true;
-        ctx.request_repaint();
-    }
-
-    fn show_logo(&self, ui: &mut egui::Ui, size: f32) {
-        if let Some(texture) = self.logo_texture.as_ref() {
-            ui.add(egui::Image::from_texture(texture).fit_to_exact_size(egui::vec2(size, size)));
+        Self {
+            app_name,
+            target,
+            phase: UninstallPhase::BeforeUninstall,
+            progress: 0,
+            progress_detail: "等待开始卸载".to_string(),
+            error_text,
+            worker_rx: None,
+            icon,
+            home_logo: app_logo::app_logo_data().map(AppIcon::new),
+            show_terminate_confirmation: false,
+            terminate_confirmation_action: String::new(),
+            terminate_confirmation_processes: Vec::new(),
+            terminate_confirmation_response_tx: None,
         }
     }
 
@@ -230,8 +179,6 @@ impl UninstallerApp {
 
 impl eframe::App for UninstallerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.ensure_window_icon(ctx);
-        self.ensure_logo_texture(ctx);
         self.poll_worker();
         if matches!(self.phase, UninstallPhase::Uninstalling) || self.show_terminate_confirmation {
             ctx.request_repaint_after(Duration::from_millis(33));
@@ -241,7 +188,7 @@ impl eframe::App for UninstallerApp {
             UninstallPhase::BeforeUninstall => {
                 ui.vertical_centered(|ui| {
                     ui.add_space(80.0);
-                    self.show_logo(ui, 96.0);
+                    self.home_logo.as_mut().unwrap_or(&mut self.icon).show(ui);
                     ui.add_space(15.0);
                     ui.label(RichText::new(&self.app_name).size(16.0));
                     ui.add_space(5.0);
@@ -281,7 +228,7 @@ impl eframe::App for UninstallerApp {
             UninstallPhase::AfterUninstall => {
                 ui.vertical_centered(|ui| {
                     ui.add_space(80.0);
-                    self.show_logo(ui, 96.0);
+                    self.icon.show(ui);
                     ui.add_space(15.0);
                     ui.label(RichText::new(&self.app_name).size(16.0));
                     ui.add_space(5.0);
@@ -414,20 +361,19 @@ fn run_gui_uninstall() -> Result<()> {
     let mut renderer_errors = Vec::new();
     for renderer in [eframe::Renderer::Wgpu, eframe::Renderer::Glow] {
         append_uninstaller_log(&format!("trying renderer: {renderer:?}"));
-        let app = UninstallerApp::new();
-        let icon = resources::uninstaller_icon_data().context("failed to load uninstaller icon")?;
+        let app = UninstallerApp::new(AppIcon::new(resources::uninstaller_icon_data()?));
+        let title = format!("{} 卸载程序", app.app_name);
         let native_options = eframe::NativeOptions {
             viewport: ViewportBuilder::default()
-                .with_title("ModernInstaller")
                 .with_inner_size([600.0, 370.0])
                 .with_resizable(false)
-                .with_icon(icon),
+                .with_icon(app.icon.window.clone()),
             centered: true,
             renderer,
             ..Default::default()
         };
         match eframe::run_native(
-            "ModernInstaller",
+            &title,
             native_options,
             Box::new(move |cc| {
                 ui_fonts::apply_harmony_font(&cc.egui_ctx);
@@ -489,7 +435,7 @@ fn main() {
         );
         let _ = MessageDialog::new()
             .set_level(MessageLevel::Error)
-            .set_title("ModernInstaller")
+            .set_title("卸载程序启动失败")
             .set_description(&description)
             .set_buttons(MessageButtons::Ok)
             .show();
